@@ -1,0 +1,11 @@
+{
+  "name": "BuildCheckDemo",
+  "tree": {
+    "$className": "DataModel",
+    "ReplicatedStorage": {
+      "$className": "ReplicatedStorage",
+      "HarborBanner": { "$path": "generated/banner.txt" },
+      "StudioNotes": { "$path": { "optional": "notes.txt" } }
+    }
+  }
+}

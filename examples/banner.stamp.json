@@ -1,0 +1,9 @@
+{
+  "output": "generated/banner.txt",
+  "sha256": {
+    "banner-source.txt": "62384079fe0c87f3bdde9fc6db7dbc1eaa1bc1b5aa676cd774897ba490c390e8",
+    "generate_banner.py": "d12a7df0f37f23eddb17ba43116eae6bb3e5476ef3fb78875b8026908a6611dd",
+    "generated/banner.txt": "2c3038166700958bac46e759e797502a3db340160359fd39860ef57794a3e00c"
+  },
+  "version": 1
+}
