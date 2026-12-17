@@ -3,6 +3,7 @@
 import argparse
 import hashlib
 import json
+import os
 import re
 import stat
 import sys
@@ -10,6 +11,7 @@ from pathlib import Path
 from tempfile import NamedTemporaryFile
 
 
+PROJECT_SUFFIXES = (".project.json", ".project.jsonc")
 NODE_FIELDS = {
     "$attributes", "$className", "$id", "$ignoreUnknownInstances",
     "$path", "$properties",
@@ -26,9 +28,9 @@ def json_object(path):
         raise ValueError(f"{path}: invalid JSON: {error}") from error
 
 
-def missing_targets(project):
-    if not project.name.endswith(".project.json"):
-        raise ValueError(f"{project}: expected a .project.json file")
+def project_targets(project):
+    if not project.name.endswith(PROJECT_SUFFIXES):
+        raise ValueError(f"{project}: expected a .project.json or .project.jsonc file")
     data = json_object(project)
     if not isinstance(data, dict) or "tree" not in data:
         raise ValueError(f"{project}: expected a project object with a tree")
@@ -42,20 +44,56 @@ def missing_targets(project):
         if spec is not None:
             optional = isinstance(spec, dict)
             raw = spec.get("optional") if optional else spec
+            setting = f"{project}: {location}.$path"
             if not isinstance(raw, str):
-                raise ValueError(f'{project}: {location}.$path: expected a path string or {{"optional": "path"}}')
-            try:
-                (project.parent / raw).stat()
-            except (FileNotFoundError, NotADirectoryError):
-                if not optional:
-                    yield f"{project}: {location}.$path: missing target {raw!r}"
-            except (OSError, ValueError) as error:
-                raise ValueError(f"{project}: {location}.$path ({raw!r}): {error}") from error
+                raise ValueError(f'{setting}: expected a path string or {{"optional": "path"}}')
+            yield setting, raw, optional
+
         pending.extend(
             (f"{location}[{name!r}]", child)
             for name, child in reversed(node.items())
             if name not in NODE_FIELDS
         )
+
+
+def missing_targets(project):
+    def key(path):
+        # Windows resolves .. lexically before following a directory junction.
+        try:
+            base = Path(os.path.abspath(path.parent)) if os.name == "nt" else path.parent.resolve()
+            return path.resolve(), base
+        except RuntimeError as error:  # Path.resolve can raise this for loops before 3.13.
+            raise ValueError(f"{path}: {error}") from error
+
+    first, base = key(project)
+    active = {first: (base, project, project_targets(project))}
+    finished = set()
+    while active:
+        current = next(reversed(active))
+        base, source, targets = active[current]
+        for setting, raw, optional in targets:
+            try:
+                target = source.parent / raw
+                mode = target.stat().st_mode
+            except (FileNotFoundError, NotADirectoryError):
+                if not optional:
+                    yield f"{setting}: missing target {raw!r}"
+                continue
+            except (OSError, ValueError) as error:
+                raise ValueError(f"{setting} ({raw!r}): {error}") from error
+
+            if stat.S_ISREG(mode) and target.name.endswith(PROJECT_SUFFIXES):
+                child, child_base = key(target)
+                if child in active:
+                    reason = "project reference cycle" if child_base == active[child][0] else "recursive project alias"
+                    trail = " -> ".join(str(source) for _, source, _ in active.values())
+                    raise ValueError(f"{setting}: {reason}: {trail} -> {target}")
+                if (child, child_base) not in finished:
+                    active[child] = (child_base, target, project_targets(target))
+                    break
+        else:
+            del active[current]
+            finished.add((current, base))
 
 
 def file_hash(path):

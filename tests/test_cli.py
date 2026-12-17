@@ -23,8 +23,8 @@ class CliTests(unittest.TestCase):
         self.manifest = self.project_dir / "demo.stamp.json"
         self.write_project({"$className": "DataModel"})
 
-    def write_project(self, tree):
-        self.project.write_text(json.dumps({"name": "Demo", "tree": tree}), encoding="utf-8")
+    def write_project(self, tree, project=None):
+        (self.project if project is None else project).write_text(json.dumps({"name": "Demo", "tree": tree}), encoding="utf-8")
 
     def write_files_for_stamp(self):
         self.source = self.root / "source.txt"
@@ -72,6 +72,115 @@ class CliTests(unittest.TestCase):
             },
         })
         self.assertIn("OK:", self.check())
+
+    def test_follows_explicit_project_files_and_deduplicates_shared_children(self):
+        components = self.project_dir / "components"
+        shared = self.project_dir / "shared"
+        components.mkdir()
+        shared.mkdir()
+        self.write_project({
+            "Scene": {"$path": "components/scene.project.json"},
+            "Shared": {"$path": "shared/content.project.jsonc"},
+        })
+        self.write_project({"$path": "../shared/content.project.jsonc"}, components / "scene.project.json")
+        self.write_project({
+            "A": {"$path": "payload.txt"},
+            "B": {"$path": "payload.txt"},
+        }, shared / "content.project.jsonc")
+        (self.project_dir / "payload.txt").write_text("wrong base", encoding="utf-8")
+        asset = shared / "payload.txt"
+        asset.write_text("right base", encoding="utf-8")
+        self.check()
+        asset.unlink()
+
+        report = self.check(code=1)
+        self.assertEqual(report.count("missing target 'payload.txt'"), 2)
+        for field in "AB":
+            self.assertIn(f"content.project.jsonc: tree[{field!r}].$path", report)
+
+    def test_optional_reference_only_skips_the_absent_file(self):
+        self.write_project({
+            "OptionalComponent": {"$path": {"optional": "extras.project.json"}},
+        })
+        self.check()
+        self.write_project({"Missing": {"$path": "texture.rbxm"}}, self.project_dir / "extras.project.json")
+        self.assertIn("extras.project.json: tree['Missing'].$path", self.check(code=1))
+
+    def test_project_like_directories_are_not_discovered_or_opened_as_files(self):
+        self.write_project({
+            "Directory": {"$path": "components.project.json"},
+        })
+        folder = self.project_dir / "components.project.json"
+        folder.mkdir()
+        self.write_project({"Missing": {"$path": "missing.txt"}}, folder / "default.project.json")
+        self.check()
+
+    def test_reference_cycle_names_the_closing_edge_and_chain(self):
+        self.write_project({"Component": {"$path": "component.project.json"}})
+        self.write_project({"Back": {"$path": "demo.project.json"}}, self.project_dir / "component.project.json")
+        report = self.check(code=2)
+        self.assertIn("component.project.json: tree['Back'].$path: project reference cycle:", report)
+        chain = report.split("project reference cycle: ", 1)[1].strip().split(" -> ")
+        self.assertEqual([Path(name).name for name in chain], [
+            "demo.project.json", "component.project.json", "demo.project.json",
+        ])
+
+    def test_reports_invalid_nested_project_without_discovering_unrelated_files(self):
+        (self.project_dir / "extras.project.json").write_text("not JSON", encoding="utf-8")
+        self.check()
+        self.write_project({"Invalid": {"$path": "extras.project.json"}})
+        self.assertIn("extras.project.json: invalid JSON:", self.check(code=2))
+
+    @unittest.skipIf(os.name == "nt", "Windows junction fixture covers logical mount context")
+    def test_same_linked_project_under_distinct_bases_checks_both(self):
+        first = self.project_dir / "first"
+        second = self.project_dir / "second"
+        first.mkdir()
+        second.mkdir()
+        name = "component.project.json"
+        self.write_project({"Asset": {"$path": "present.txt"}}, first / name)
+        (first / "present.txt").touch()
+        try:
+            (second / name).symlink_to(first / name)
+        except OSError as error:
+            self.skipTest(f"symbolic links unavailable: {error}")
+        self.write_project({
+            "One": {"$path": f"first/{name}"},
+            "Two": {"$path": f"second/{name}"},
+        })
+        report = self.check(code=1)
+        self.assertIn(f"{Path('second') / name}: tree['Asset'].$path", report)
+        self.assertNotIn(f"{Path('first') / name}: tree['Asset'].$path", report)
+
+
+    @unittest.skipUnless(os.name == "nt", "Windows directory junction semantics")
+    def test_junction_paths_use_their_own_logical_parent(self):
+        physical = self.project_dir / "physical"
+        actual = physical / "component"
+        actual.mkdir(parents=True)
+        self.write_project({"Asset": {"$path": "../present.txt"}}, actual / "shared.project.json")
+        (physical / "present.txt").touch()  # Not the target of either logical reference.
+        for mount in ("left", "right"):
+            (self.project_dir / mount).mkdir()
+            junction = subprocess.run(
+                ["cmd.exe", "/d", "/c", "mklink", "/J", rf"{mount}\component", r"physical\component"],
+                cwd=self.project_dir,
+                capture_output=True,
+                check=False,
+            )
+            self.assertEqual(junction.returncode, 0, junction.stdout + junction.stderr)
+
+        self.write_project({
+            "Left": {"$path": "left/component/shared.project.json"},
+            "Right": {"$path": "right/component/shared.project.json"},
+        })
+        (self.project_dir / "left" / "present.txt").touch()
+        report = self.check(code=1)
+        self.assertIn(str(Path("right/component/shared.project.json")), report)
+        self.assertNotIn(str(Path("left/component/shared.project.json")), report)
+        (self.project_dir / "right" / "present.txt").touch()
+        self.check()
+
 
     def test_missing_required_target_fails_even_with_explicit_class(self):
         self.write_project({
@@ -139,7 +248,6 @@ class CliTests(unittest.TestCase):
         self.check(code=1, with_manifest=True)
         self.stamp()
         self.check(with_manifest=True)
-
 
     def test_stamp_rejects_output_alias_and_keeps_prior_manifest_on_failure(self):
         self.write_files_for_stamp()

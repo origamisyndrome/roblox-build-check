@@ -1,2 +1,13 @@
 __pycache__/
-examples/demo.rbxlx
+.venv/
+.env
+.env.*
+!.env.example
+.vscode/
+.idea/
+*.log
+*.swp
+.DS_Store
+Thumbs.db
+/examples/demo.rbxlx
+/examples/demo.rbxl
