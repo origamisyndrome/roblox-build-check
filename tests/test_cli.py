@@ -32,11 +32,11 @@ class CliTests(unittest.TestCase):
         self.source.write_bytes(b"fresh")
         self.output.write_bytes(b"FRESH")
 
-    def run_cli(self, *args, code=0):
+    def run_cli(self, *args, code=0, io_encoding="utf-8"):
         result = subprocess.run(
             [sys.executable, str(CLI), *map(str, args)],
             cwd=self.root,
-            env={**os.environ, "PYTHONUTF8": "1"},
+            env={**os.environ, "PYTHONUTF8": "1", "PYTHONIOENCODING": io_encoding},
             capture_output=True,
             text=True,
             encoding="utf-8",
@@ -200,6 +200,30 @@ class CliTests(unittest.TestCase):
                 self.assertIn("error:", self.check(code=2))
         self.project.write_text('{"name": "Demo", "tree": { /* JSONC */ }}', encoding="utf-8")
         self.assertIn("invalid JSON", self.check(code=2))
+
+    def test_unencodable_status_path_does_not_fail_check_or_stamp(self):
+        project = self.project_dir / "平良.project.json"
+        manifest = self.project_dir / "平良.stamp.json"
+        output = self.project_dir / "出力.txt"
+        source = self.project_dir / "source.txt"
+        self.write_project({"Asset": {"$path": output.name}}, project)
+        output.touch()
+        source.touch()
+        escaped = r"\u5e73\u826f"
+
+        with self.subTest(command="check"):
+            report = self.run_cli("check", project, io_encoding="ascii")
+            self.assertIn("OK:", report)
+            self.assertIn(escaped, report)
+        with self.subTest(command="stamp"):
+            report = self.run_cli(
+                "stamp", manifest, "--output", output.name, "--input", source.name,
+                io_encoding="ascii",
+            )
+            self.assertIn("Stamped", report)
+            self.assertIn(escaped, report)
+        self.assertEqual(json.loads(manifest.read_text(encoding="utf-8"))["output"], output.name)
+        self.run_cli("check", project, "--manifest", manifest, io_encoding="ascii")
 
     def test_content_not_mtime_and_check_does_not_write(self):
         self.write_files_for_stamp()
